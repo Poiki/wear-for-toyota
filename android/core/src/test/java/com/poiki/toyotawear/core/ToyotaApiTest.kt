@@ -16,6 +16,23 @@ import java.util.concurrent.CancellationException
 class ToyotaApiTest {
     private val tokens = Tokens("test-access", "test-refresh", Long.MAX_VALUE, "test-user", "T")
 
+    /** Since 2026-12-16 Toyota's gateway answers APIGW-403 without x-osname or with a client below 2.26.1. */
+    @Test
+    fun requestsIdentifyAsACurrentAndroidClient() {
+        var sent = emptyMap<String, String>()
+        val api = ToyotaApi({ tokens }, null) { _, _, headers, _, _, _ ->
+            sent = headers
+            HttpResult(200, """{"payload":[]}""", null)
+        }
+        api.vehicles()
+        assertEquals("Android", sent["x-osname"])
+        assertEquals("2.26.1", sent["x-appversion"])
+        // x-client-ref is HMAC-SHA256(key = client version, message = user uuid); it must follow the version.
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(javax.crypto.spec.SecretKeySpec("2.26.1".toByteArray(), "HmacSHA256"))
+        assertEquals(mac.doFinal("test-user".toByteArray()).joinToString("") { "%02x".format(it) }, sent["x-client-ref"])
+    }
+
     @Test
     fun unauthorizedReadRenewsOnceAndUsesTheNewToken() {
         var current = tokens

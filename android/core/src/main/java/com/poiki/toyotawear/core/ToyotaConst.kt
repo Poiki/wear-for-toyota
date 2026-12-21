@@ -8,7 +8,10 @@ internal object ToyotaConst {
     const val API_BASE = "https://ctpa-oneapi.tceu-ctp-prd.toyotaconnectedeurope.io"
     private const val LOGIN_BASE = "https://b2c-login.toyota-europe.com"
 
-    const val CLIENT_VERSION = "2.14.0"
+    /** Also the x-client-ref HMAC key. Since 2026-12-16 the gateway refuses 2.26.0 and below ("<version> is not allowed", pytoyoda #378). */
+    const val CLIENT_VERSION = "2.26.1"
+    /** Required since 2026-12-16: without it every call answers APIGW-403 "Missing required field: x-osname". */
+    const val OS_NAME = "Android"
     const val CLIENT_ID = "oneapp"
     const val REDIRECT_URI = "com.toyota.oneapp:/oauth2Callback"
     const val BASIC_AUTH = "basic b25lYXBwOm9uZWFwcA=="

@@ -106,6 +106,7 @@ class ToyotaApi internal constructor(
             "x-client-ref" to hmacSha256(ToyotaConst.CLIENT_VERSION, t.uuid),
             "x-correlationid" to UUID.randomUUID().toString(),
             "x-appversion" to ToyotaConst.CLIENT_VERSION,
+            "x-osname" to ToyotaConst.OS_NAME,
             "x-channel" to "ONEAPP",
             "x-brand" to t.brand,
             "x-region" to ToyotaConst.REGION,
