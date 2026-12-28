@@ -2,6 +2,7 @@ package com.poiki.toyotawear.core
 
 import org.json.JSONObject
 import java.time.Instant
+import java.io.IOException
 
 /**
  * What the watch shows, derived from the raw Toyota payloads cached as one JSON object with keys
@@ -56,6 +57,40 @@ data class Snapshot(
         }
 
         fun timestamp(status: JSONObject?): Long? = status?.optString("lastUpdateTimestamp")?.let(::epoch)
+
+        /** Reads only status; a newer global timestamp alone cannot verify a door command. */
+        suspend fun awaitStatus(
+            baseline: Long?, read: (Int) -> JSONObject, pause: suspend (Long) -> Unit,
+            confirmed: (JSONObject) -> Boolean = { true }, onStatus: (JSONObject) -> Unit = {},
+            timeoutMs: Int = 30_000, clockMs: () -> Long = { System.nanoTime() / 1_000_000 },
+        ): JSONObject? {
+            require(timeoutMs > 0)
+            val deadline = clockMs() + timeoutMs
+            var latest: JSONObject? = null
+            var newestAt = baseline
+            // shortcut: foreground-only polling; recalibrate with more real-car measurements.
+            for (wait in longArrayOf(0, 3_000, 5_000, 8_000, 10_000, 10_000)) {
+                val remaining = deadline - clockMs()
+                if (remaining <= 0) break
+                pause(minOf(wait, remaining / 2))
+                val left = deadline - clockMs()
+                if (left <= 0) break
+                val status = try {
+                    read(left.coerceAtMost(5_000).toInt())
+                } catch (_: IOException) {
+                    continue
+                } catch (e: ToyotaError) {
+                    if (e.httpCode == 429 || e.httpCode in 500..599) continue else throw e
+                }
+                val nextAt = timestamp(status)
+                if (nextAt != null && newestAt != null && nextAt < newestAt) continue
+                if (nextAt != null) newestAt = nextAt
+                latest = status
+                onStatus(status)
+                if (nextAt != null && nextAt > (baseline ?: 0L) && confirmed(status)) return status
+            }
+            return latest
+        }
 
         fun from(raw: JSONObject): Snapshot {
             val v = raw.getJSONObject("vehicle")

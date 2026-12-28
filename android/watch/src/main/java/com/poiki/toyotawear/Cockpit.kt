@@ -19,6 +19,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
@@ -75,11 +78,13 @@ internal fun Modifier.cockpit(cabin: Boolean = false): Modifier = drawWithCache 
 }
 
 @Composable
-internal fun BrandHeader(page: Int? = null) {
+internal fun BrandHeader(page: Int? = null, status: String? = null) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Icon(painterResource(R.drawable.ic_toyota_mark), contentDescription = null, tint = Color(0xFFC9CDD2), modifier = Modifier.size(18.dp, 12.dp))
-        Text(stringResource(R.string.app_name), fontSize = 8.sp, lineHeight = 10.sp, color = Color(0xFFB9BDC4), modifier = Modifier.padding(top = 2.dp))
-        if (page != null) Row(Modifier.padding(top = 5.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(status ?: stringResource(R.string.app_name), fontSize = if (status == null) 8.sp else 10.sp,
+            lineHeight = if (status == null) 10.sp else 12.sp, maxLines = 1, color = Color(0xFFB9BDC4),
+            modifier = Modifier.padding(top = 2.dp).widthIn(max = 176.dp).semantics { if (status != null) liveRegion = LiveRegionMode.Polite })
+        if (page != null && status == null) Row(Modifier.padding(top = 5.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             repeat(2) { index -> Box(Modifier.size(3.dp).background(if (index == page) NeonRed else Color(0xFF35383D), CircleShape)) }
         }
     }

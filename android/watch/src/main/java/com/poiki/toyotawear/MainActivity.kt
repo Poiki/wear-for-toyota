@@ -50,6 +50,7 @@ import com.poiki.toyotawear.core.Releases
 import com.poiki.toyotawear.core.Tokens
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CoroutineScope
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -66,6 +67,8 @@ class MainActivity : ComponentActivity() {
             if (intent.getBooleanExtra("demo", false)) Store.seedDemo() // adb shell am start -n …/.MainActivity --ez demo true
             if (intent.getBooleanExtra("demo", false)) {
                 // Local UI checks: no real Toyota commands or credentials required.
+                if (intent.getBooleanExtra("secondCar", false)) Store.vehicles.value +=
+                    org.json.JSONObject(Store.vehicles.value.first().toString()).put("vin", "DEMO2").put("nickName", "Second demo car")
                 if (intent.getBooleanExtra("staleUpdate", false)) {
                     val params = android.content.pm.PackageInstaller.SessionParams(android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL)
                         .apply { setAppPackageName(packageName) }
@@ -209,7 +212,8 @@ private fun App(onMap: (Double, Double) -> Unit, unlockGate: () -> String?, prev
             login = false
             Store.loadVehicles()
             // Prefetch the last car while the garage shows: opening it is then usually instant.
-            if (Store.snapshot.value == null) Store.refresh(wake = false)
+            // Without a car there is nothing to read, and its error would hide why the list failed.
+            if (Store.selectedVin.value != null && Store.snapshot.value == null) Store.refresh(wake = false)
         }
     }
     LaunchedEffect(result) { result?.let { haptic.performHapticFeedback(if (it.ok) HapticFeedbackType.Confirm else HapticFeedbackType.Reject) } }
@@ -224,7 +228,7 @@ private fun App(onMap: (Double, Double) -> Unit, unlockGate: () -> String?, prev
         // One short fade between the three top-level states; nothing animates while idle.
         Crossfade(targetState = screen, animationSpec = tween(250), label = "screen") { target ->
             when (target) {
-                "app" -> Stack(stack, onMap, unlockGate, onClimateToggle = { start -> scope.launch { Store.climate(start) } }) { about = true }
+                "app" -> Stack(stack, onMap, unlockGate, scope) { about = true }
                 "login" -> SwipeToDismissBox(onDismissed = { login = false }) { isBackground ->
                     if (isBackground) {
                         LinkScreen(error = null, onLoginHere = {}, onAbout = {})
@@ -288,28 +292,27 @@ private fun App(onMap: (Double, Double) -> Unit, unlockGate: () -> String?, prev
 
 /** Minimal back stack: the top screen slides over the previous one and swipes away to go back. */
 @Composable
-private fun Stack(stack: SnapshotStateList<Route>, onMap: (Double, Double) -> Unit, unlockGate: () -> String?, onClimateToggle: (Boolean) -> Unit, onAbout: () -> Unit) {
+private fun Stack(stack: SnapshotStateList<Route>, onMap: (Double, Double) -> Unit, unlockGate: () -> String?, scope: CoroutineScope, onAbout: () -> Unit) {
     val top = stack.last()
     if (stack.size == 1) {
-        Screen(top, stack, onMap, unlockGate, onClimateToggle, onAbout)
+        Screen(top, stack, onMap, unlockGate, scope, onAbout)
     } else {
         val below = stack[stack.size - 2]
         val dismissState = rememberSwipeToDismissBoxState()
         val snapshot by Store.snapshot.collectAsState()
-        val busy by Store.busy.collectAsState()
         // The pager owns horizontal drags; the native edge modifier handles returning to the garage.
-        val paged = top == Route.Vehicle && snapshot != null && busy == null
+        val paged = top == Route.Vehicle && snapshot != null
         SwipeToDismissBox(onDismissed = { stack.removeAt(stack.size - 1) }, state = dismissState,
             userSwipeEnabled = !paged, backgroundKey = below, contentKey = top) { isBackground ->
             Box(if (paged && !isBackground) Modifier.edgeSwipeToDismiss(dismissState) else Modifier) {
-                Screen(if (isBackground) below else top, stack, onMap, unlockGate, onClimateToggle, onAbout)
+                Screen(if (isBackground) below else top, stack, onMap, unlockGate, scope, onAbout)
             }
         }
     }
 }
 
 @Composable
-private fun Screen(route: Route, stack: SnapshotStateList<Route>, onMap: (Double, Double) -> Unit, unlockGate: () -> String?, onClimateToggle: (Boolean) -> Unit, onAbout: () -> Unit) {
+private fun Screen(route: Route, stack: SnapshotStateList<Route>, onMap: (Double, Double) -> Unit, unlockGate: () -> String?, scope: CoroutineScope, onAbout: () -> Unit) {
     val vehicles by Store.vehicles.collectAsState()
     val images by Store.carImages.collectAsState()
     val selectedVin by Store.selectedVin.collectAsState()
@@ -317,16 +320,16 @@ private fun Screen(route: Route, stack: SnapshotStateList<Route>, onMap: (Double
     val climateTemp by Store.climateTemp.collectAsState()
     val busy by Store.busy.collectAsState()
     val error by Store.error.collectAsState()
-    val scope = rememberCoroutineScope()
+    val shownVin = snapshot?.vin
     when (route) {
         Route.Garage -> GarageScreen(
             vehicles = vehicles,
             images = images,
+            selectedVin = selectedVin,
             busy = busy,
             error = error,
             onSelect = { vin ->
-                Store.select(vin)
-                stack.add(Route.Vehicle)
+                if (Store.select(vin, fromUser = true)) stack.add(Route.Vehicle)
             },
             onRetry = { scope.launch { Store.loadVehicles() } },
             onAbout = onAbout,
@@ -334,7 +337,7 @@ private fun Screen(route: Route, stack: SnapshotStateList<Route>, onMap: (Double
         Route.Vehicle -> {
             // Reads the car whenever it has no fresh data and nothing is running; an error waits for "Retry".
             LaunchedEffect(selectedVin, snapshot == null, busy == null, error == null) {
-                if (snapshot == null && busy == null && error == null) Store.refresh(wake = false)
+                if (snapshot == null && busy == null && error == null) scope.launch { Store.refresh(wake = false) }
             }
             VehicleScreen(
                 snapshot = snapshot,
@@ -344,10 +347,10 @@ private fun Screen(route: Route, stack: SnapshotStateList<Route>, onMap: (Double
                 onRetry = { Store.error.value = null },
                 onErrorShown = { Store.error.value = null },
                 onWake = { scope.launch { Store.refresh(wake = true) } },
-                onLock = { scope.launch { Store.lock(true) } },
+                onLock = { shownVin?.let { vin -> scope.launch { Store.lock(true, vin) } } },
                 onUnlock = {
                     val reason = unlockGate()
-                    if (reason != null) Store.error.value = reason else scope.launch { Store.lock(false) }
+                    if (reason != null) Store.error.value = reason else shownVin?.let { vin -> scope.launch { Store.lock(false, vin) } }
                 },
                 onClimate = {
                     Store.result.value = null
@@ -358,7 +361,9 @@ private fun Screen(route: Route, stack: SnapshotStateList<Route>, onMap: (Double
             )
         }
         Route.Climate -> {
-            LaunchedEffect(selectedVin) { Store.loadClimateSettings() }
+            LaunchedEffect(selectedVin, busy == null) {
+                if (busy == null) scope.launch { Store.loadClimateSettings() }
+            }
             ClimateScreen(
                 snapshot = snapshot,
                 car = images[selectedVin],
@@ -366,15 +371,17 @@ private fun Screen(route: Route, stack: SnapshotStateList<Route>, onMap: (Double
                 busy = busy,
                 error = error,
                 onTemp = Store::setClimateTemp,
-                onToggle = onClimateToggle,
+                onToggle = { start -> shownVin?.let { vin -> scope.launch { Store.climate(start, vin) } } },
             )
         }
         Route.Trips -> {
             val history by Store.tripHistory.collectAsState()
             val loading by Store.tripsLoading.collectAsState()
             val tripError by Store.tripsError.collectAsState()
-            LaunchedEffect(selectedVin) { Store.loadTrips() }
-            TripsScreen(history, loading, tripError) { scope.launch { Store.loadTrips() } }
+            LaunchedEffect(selectedVin, busy == null, loading) {
+                if (busy == null && !loading && history == null && tripError == null) scope.launch { Store.loadTrips() }
+            }
+            TripsScreen(history, loading || busy != null, tripError) { scope.launch { Store.loadTrips() } }
         }
     }
 }

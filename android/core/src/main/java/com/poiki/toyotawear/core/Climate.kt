@@ -44,15 +44,15 @@ object Climate {
 
     /** Poll reads only: the physical command must be sent exactly once by the caller. */
     suspend fun awaitStatus(
-        start: Boolean, desired: JSONObject?, baseline: JSONObject?,
+        start: Boolean, baseline: JSONObject?,
         read: (Int) -> JSONObject, pause: suspend (Long) -> Unit,
-        onStatus: (JSONObject) -> Unit = {}, clockMs: () -> Long = { System.nanoTime() / 1_000_000 }, refresh: () -> Unit = {},
+        onStatus: (JSONObject) -> Unit = {}, clockMs: () -> Long = { System.nanoTime() / 1_000_000 }, refresh: (Int) -> Unit = {},
     ): JSONObject? {
         val deadline = clockMs() + 60_000
         var latest: JSONObject? = null
         var newestAt = timestamp(baseline)
         try {
-            refresh()
+            refresh(5_000)
         } catch (_: IOException) {
             // The GET remains authoritative if the advisory refresh cannot reach the service.
         } catch (e: ToyotaError) {
@@ -63,7 +63,9 @@ object Climate {
             val remaining = deadline - clockMs()
             if (remaining <= wait) break
             pause(wait)
-            val timeout = ((deadline - clockMs()) / 2).coerceIn(1, 10_000).toInt()
+            val left = deadline - clockMs()
+            if (left <= 0) break
+            val timeout = left.coerceAtMost(10_000).toInt()
             val status = try {
                 read(timeout)
             } catch (_: IOException) {
@@ -76,7 +78,7 @@ object Climate {
             if (nextAt != null) newestAt = nextAt
             latest = status
             onStatus(status)
-            if (confirmed(start, desired, latest, baseline)) return latest
+            if (confirmed(start, null, latest, baseline)) return latest
         }
         return latest
     }

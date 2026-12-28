@@ -50,6 +50,7 @@
     <string name="busy_refresh">Updating…</string>
     <string name="busy_sending">Sending…</string>
     <string name="busy_verifying">Verifying…</string>
+    <string name="busy_accepted">Command accepted…</string>
     <string name="busy_update">Downloading update…</string>
 
     <string name="result_locked">Vehicle locked</string>

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.9 — 2026-12-28
+
+- Restore access to Toyota. Since 2026-12-16 its gateway refuses every vehicle request without `x-osname` or from an app version below 2.26.1. The watch now sends `Android` and 2.26.1, checked against the MyToyota 2.26.1 APK and the live gateway.
+- Show Toyota's real error in the garage. A second read without a car replaced it with "No vehicles in this account".
+
+## 0.3.8 — 2026-11-05
+
+- Keep vehicle data and climate visible while an operation runs, with a small progress rim and status text. Preserve horizontal navigation and continue verification when moving between screens.
+- Verify door commands using only fresh door status, including component timestamps and advancement from the previous reading. Do not wait for telemetry, location or climate to report the result.
+- Bound API queue waits, GET retries, HTTP connections and reads. Disconnect at the request deadline, including slowly arriving headers; give optional refresh reads smaller budgets and keep failed or missing readings unknown.
+- Show climate command acceptance immediately as progress. Confirm the fresh main running/stopped state without waiting for unreported extras, and keep the separate warning when Toyota cannot verify those settings.
+- Bind commands to the vehicle shown when tapped, prevent switching vehicles during an operation and defer secondary reads while verification is running. Add deadline, polling, transport and pending-operation UI regressions.
+
 ## 0.3.7 — 2026-10-15
 
 - Keep the red download rim in sync with the live percentage instead of capturing its initial value.

@@ -33,7 +33,7 @@ class ClimateTest {
         val seen = mutableListOf<String>()
         var calls = 0
         var clock = 0L
-        val result = immediate { Climate.awaitStatus(true, null, status("stopped", 1_000),
+        val result = immediate { Climate.awaitStatus(true, status("stopped", 1_000),
             read = { timeout -> assertTrue(timeout in 1..10_000); replies[calls++] },
             pause = { clock += it }, onStatus = { seen += it.getString("status") }, clockMs = { clock }) }
         assertEquals(3, calls)
@@ -43,10 +43,34 @@ class ClimateTest {
     }
 
     @Test
+    fun confirmedRunningDoesNotWaitForUnreportedExtras() {
+        val desired = JSONObject("""{"heatingOptions":{"steeringHeater":"on"}}""")
+        val before = status("stopped", 1_000)
+        var calls = 0
+        var clock = 0L
+        val result = immediate { Climate.awaitStatus(true, before,
+            read = { calls++; status("running") }, pause = { clock += it }, clockMs = { clock }) }
+        assertTrue(Climate.confirmed(true, null, result, before))
+        assertFalse(Climate.confirmed(true, desired, result, before))
+        assertEquals("Missing extras must not delay the confirmed main state", 1, calls)
+        assertEquals(0L, clock)
+    }
+
+    @Test
+    fun schedulerDelayPastDeadlineDoesNotStartAnotherRead() {
+        var calls = 0
+        var clock = 0L
+        immediate { Climate.awaitStatus(true, status("stopped", 1_000),
+            read = { calls++; status("stopped", 1_000) },
+            pause = { if (it > 0) clock += 70_000 }, clockMs = { clock }) }
+        assertEquals(1, calls)
+    }
+
+    @Test
     fun verificationKeepsTheNewestReadingAndHasABoundedDeadline() {
         var calls = 0
         var clock = 0L
-        val result = immediate { Climate.awaitStatus(true, null, status("stopped", 1_000),
+        val result = immediate { Climate.awaitStatus(true, status("stopped", 1_000),
             read = { calls++; if (calls == 1) status("starting", 3_000) else status("stopped", 2_000) },
             pause = { clock += it }, clockMs = { clock }) }
         assertEquals("starting", result?.getString("status"))
@@ -61,7 +85,7 @@ class ClimateTest {
         val replies = listOf(status("stopping", 3_000), JSONObject().put("status", "stopping"), status("stopped", 2_000))
         var calls = 0
         var clock = 0L
-        val result = immediate { Climate.awaitStatus(false, null, baseline,
+        val result = immediate { Climate.awaitStatus(false, baseline,
             read = { replies[(calls++).coerceAtMost(replies.lastIndex)] },
             pause = { clock += it }, clockMs = { clock }) }
         assertEquals("stopping", result?.getString("status"))
@@ -72,12 +96,12 @@ class ClimateTest {
     fun temporaryReadFailuresRecoverButAuthenticationAndCancellationPropagate() {
         var calls = 0
         var clock = 0L
-        val result = immediate { Climate.awaitStatus(false, null, status("running", 1_000),
+        val result = immediate { Climate.awaitStatus(false, status("running", 1_000),
             read = { when (++calls) { 1 -> throw IOException("timeout"); 2 -> throw ToyotaError(503, null, "unavailable"); else -> status("stopped") } },
             pause = { clock += it }, clockMs = { clock }) }
         assertTrue(Climate.confirmed(false, null, result, status("stopped", 1_000)))
         for (failure in listOf(ToyotaLoginError("expired"), CancellationException("account changed"), ToyotaError(403, null, "denied"))) {
-            val thrown = assertThrows(failure.javaClass) { immediate { Climate.awaitStatus(true, null, status("stopped", 0), read = { throw failure }, pause = {}) } }
+            val thrown = assertThrows(failure.javaClass) { immediate { Climate.awaitStatus(true, status("stopped", 0), read = { throw failure }, pause = {}) } }
             assertEquals(failure, thrown)
         }
     }
@@ -85,7 +109,7 @@ class ClimateTest {
     @Test
     fun noResponseNeverProducesASuccessfulState() {
         var clock = 0L
-        val result = immediate { Climate.awaitStatus(true, null, status("stopped", 1_000),
+        val result = immediate { Climate.awaitStatus(true, status("stopped", 1_000),
             read = { throw IOException("offline") }, pause = { clock += it }, clockMs = { clock }) }
         assertNull(result)
         assertFalse(Climate.confirmed(true, null, result, status("stopped", 1_000)))
@@ -152,12 +176,12 @@ class ClimateTest {
     fun advisoryRefreshRejectionStillReadsTheAuthoritativeState() {
         for (code in listOf(401, 403, 404, 503)) {
             var reads = 0
-            val result = immediate { Climate.awaitStatus(true, null, status("stopped", 1_000),
+            val result = immediate { Climate.awaitStatus(true, status("stopped", 1_000),
                 read = { reads++; status("running") }, pause = {}, refresh = { throw ToyotaError(code, null, "refresh unavailable") }) }
             assertTrue(Climate.confirmed(true, null, result, status("stopped", 1_000)))
             assertEquals(1, reads)
         }
-        assertThrows(ToyotaLoginError::class.java) { immediate { Climate.awaitStatus(true, null, null,
+        assertThrows(ToyotaLoginError::class.java) { immediate { Climate.awaitStatus(true, null,
             read = { throw AssertionError("Session errors must propagate") }, pause = {}, refresh = { throw ToyotaLoginError("expired") }) } }
     }
 

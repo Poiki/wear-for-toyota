@@ -8,7 +8,9 @@ internal object ToyotaConst {
     const val API_BASE = "https://ctpa-oneapi.tceu-ctp-prd.toyotaconnectedeurope.io"
     private const val LOGIN_BASE = "https://b2c-login.toyota-europe.com"
 
-    const val CLIENT_VERSION = "2.14.0"
+    /** Current MyToyota release: the gateway refuses older ones ("2.26.0 is not allowed"). Also the HMAC key of x-client-ref. */
+    const val CLIENT_VERSION = "2.26.1"
+    const val OS_NAME = "Android"
     const val CLIENT_ID = "oneapp"
     const val REDIRECT_URI = "com.toyota.oneapp:/oauth2Callback"
     const val BASIC_AUTH = "basic b25lYXBwOm9uZWFwcA=="

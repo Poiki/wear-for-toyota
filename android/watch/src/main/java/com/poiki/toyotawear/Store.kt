@@ -30,6 +30,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.net.URL
+import java.net.SocketTimeoutException
 
 /**
  * Single source of truth on the watch: encrypted tokens (and the password, only if the user saves it), the
@@ -91,9 +92,6 @@ object Store {
     @Volatile private var api = newApi(0L)
     private var climateLoadedVin: String? = null
 
-    // shortcut: fixed ~30 s wake schedule; tune once real cars have been measured.
-    private val wakePollMs = longArrayOf(5_000, 5_000, 10_000, 10_000)
-
     @Synchronized
     fun init(context: Context) {
         if (::vault.isInitialized) return
@@ -114,8 +112,9 @@ object Store {
 
     /** Opens a car: its data only if it was read moments ago, otherwise the screen waits for Toyota. */
     @Synchronized
-    fun select(vin: String) {
-        if (vehicles.value.none { it.optString("vin") == vin }) return
+    fun select(vin: String, fromUser: Boolean = false): Boolean {
+        if (vehicles.value.none { it.optString("vin") == vin }) return false
+        if (fromUser && busy.value != null) return vin == selectedVin.value
         selectedVin.value = vin
         cache.edit().putString("selected", vin).apply()
         snapshot.value = raw(vin)?.takeIf { System.currentTimeMillis() - it.optLong("fetchedAt") < FRESH_MS }
@@ -130,6 +129,7 @@ object Store {
         tripsError.value = null
         result.value = null
         error.value = null
+        return true
     }
 
     private fun newApi(revision: Long) = ToyotaApi({ freshTokens(revision) }, { rejected -> freshTokens(revision, rejected.accessToken) })
@@ -222,14 +222,25 @@ object Store {
     }
 
     /** door-lock / door-unlock, then verification by reading the car's real state. */
-    suspend fun lock(lock: Boolean) = work(R.string.busy_sending) { api ->
+    suspend fun lock(lock: Boolean, expectedVin: String) = work(R.string.busy_sending, expectedVin) { api ->
         val (vin, vehicle) = current() ?: return@work
-        api.command(vin, if (lock) "door-lock" else "door-unlock")
+        val deadline = System.nanoTime() / 1_000_000 + 40_000
+        val before = Snapshot.timestamp(raw(vin)?.optJSONObject("status"))
+        api.command(vin, if (lock) "door-lock" else "door-unlock", timeoutMs = readTimeout(deadline, 10_000))
         // Start after the API returns: this command may have waited behind another request.
         val confirmedAfter = System.currentTimeMillis()
         commit(api) { busy.value = app.getString(R.string.busy_verifying) }
-        val refreshed = readAll(api, vin, vehicle, wake = true)
-        val ok = refreshed && raw(vin)?.let(Snapshot::from)?.confirmsLock(vin, lock, confirmedAfter) == true
+        val accepted = api.wake(vin, timeoutMs = readTimeout(deadline))
+        val status = if (!accepted) null else Snapshot.awaitStatus(before,
+            read = { timeout -> api.status(vin, timeoutMs = timeout, retry = false) },
+            pause = { ms -> delay(ms); currentCoroutineContext().ensureActive(); api.checkActive() },
+            confirmed = { st -> Snapshot.from(JSONObject().put("vehicle", vehicle).put("status", st)).confirmsLock(vin, lock, confirmedAfter) },
+            onStatus = { st -> update(api, vin) { it.put("status", st) } },
+            timeoutMs = readTimeout(deadline, 30_000),
+        )
+        val ok = accepted && (Snapshot.timestamp(status) ?: 0L) > (before ?: 0L) && status?.let {
+            Snapshot.from(JSONObject().put("vehicle", vehicle).put("status", it)).confirmsLock(vin, lock, confirmedAfter)
+        } == true
         commit(api) { result.value = CommandResult(
             System.currentTimeMillis(),
             app.getString(
@@ -244,7 +255,7 @@ object Store {
     }
 
     /** Sends once, requests fresh climate data and polls the reported vehicle state. */
-    suspend fun climate(start: Boolean) = work(R.string.busy_sending) { api ->
+    suspend fun climate(start: Boolean, expectedVin: String) = work(R.string.busy_sending, expectedVin) { api ->
         val (vin, _) = current() ?: return@work
         if (climateLoading.value || tokens?.accessToken == "demo") return@work
         if (start && (climateLoadedVin != vin || climateError.value != null)) {
@@ -258,12 +269,12 @@ object Store {
             commit(api) { result.value = CommandResult(System.currentTimeMillis(), app.getString(R.string.result_rejected), false) }
             return@work
         }
-        commit(api) { busy.value = app.getString(R.string.busy_verifying) }
-        val status = Climate.awaitStatus(start, desired, before,
+        commit(api) { busy.value = app.getString(R.string.busy_accepted) }
+        val status = Climate.awaitStatus(start, before,
             read = { timeout -> api.climateStatus(vin, timeoutMs = timeout, retry = false) },
             pause = { ms -> delay(ms); currentCoroutineContext().ensureActive(); api.checkActive() },
             onStatus = { cl -> update(api, vin) { it.put("climate", cl) } },
-            refresh = { api.refreshClimateStatus(vin) },
+            refresh = { timeout -> api.refreshClimateStatus(vin, timeoutMs = timeout) },
         )
         val ok = Climate.confirmed(start, null, status, before)
         val fresh = Climate.isFresh(status, before)
@@ -284,7 +295,7 @@ object Store {
     suspend fun loadClimateSettings() = withContext(Dispatchers.IO) {
         val api = api
         val (vin, vehicle) = current() ?: return@withContext
-        if (tokens?.accessToken == "demo" || climateLoadedVin == vin || climateLoading.value) return@withContext
+        if (tokens?.accessToken == "demo" || climateLoadedVin == vin || climateLoading.value || busy.value != null) return@withContext
         if (!commit(api) { climateLoading.value = true; climateError.value = null }) return@withContext
         try {
             val saved = api.climateSettings(vin) ?: throw ToyotaError(404, null, "no climate settings")
@@ -327,7 +338,7 @@ object Store {
     /** On-demand trip read; its failure must not disable the vehicle controls. */
     suspend fun loadTrips() = withContext(Dispatchers.IO) {
         val api = api
-        if (tokens?.accessToken == "demo" || tripsLoading.value) return@withContext
+        if (tokens?.accessToken == "demo" || tripsLoading.value || busy.value != null) return@withContext
         val vin = selectedVin.value ?: return@withContext
         if (!commit(api) { tripsLoading.value = true; tripsError.value = null }) return@withContext
         try {
@@ -378,9 +389,11 @@ object Store {
         linked.value = true
     }
 
-    private suspend fun work(label: Int, block: suspend (ToyotaApi) -> Unit) = withContext(Dispatchers.IO) {
+    private suspend fun work(label: Int, expectedVin: String? = null, block: suspend (ToyotaApi) -> Unit) = withContext(Dispatchers.IO) {
         val api = api
-        if (!synchronized(this@Store) { api === this@Store.api && busy.compareAndSet(null, app.getString(label)) }) return@withContext
+        if (!synchronized(this@Store) {
+                api === this@Store.api && (expectedVin == null || selectedVin.value == expectedVin) && busy.compareAndSet(null, app.getString(label))
+            }) return@withContext
         commit(api) { error.value = null; result.value = null }
         try {
             api.checkActive()
@@ -408,39 +421,40 @@ object Store {
         if (client !== api) false else { block(); true }
     }
 
-    private suspend fun readAll(api: ToyotaApi, vin: String, vehicle: JSONObject, wake: Boolean): Boolean {
-        val out = JSONObject().put("vehicle", vehicle)
-        var refreshed = false
+    private suspend fun readAll(api: ToyotaApi, vin: String, vehicle: JSONObject, wake: Boolean) {
+        val deadline = System.nanoTime() / 1_000_000 + if (wake) 40_000 else 20_000
+        val out = (raw(vin) ?: JSONObject()).put("vehicle", vehicle)
         if (wake) {
-            val accepted = api.wake(vin)
-            val before = Snapshot.timestamp(raw(vin)?.optJSONObject("status")) ?: 0L
-            var advanced = false
-            for (ms in wakePollMs) {
-                delay(ms)
-                val st = api.status(vin)
-                out.put("status", st)
-                if ((Snapshot.timestamp(st) ?: 0L) > before) {
-                    advanced = true
-                    break
-                }
-            }
+            val before = Snapshot.timestamp(out.optJSONObject("status"))
+            val accepted = api.wake(vin, timeoutMs = readTimeout(deadline))
+            val status = if (!accepted) null else Snapshot.awaitStatus(before,
+                read = { timeout -> api.status(vin, timeoutMs = timeout, retry = false) },
+                pause = { ms -> delay(ms); currentCoroutineContext().ensureActive(); api.checkActive() },
+                onStatus = { st -> out.put("status", st); store(api, vin, out) },
+                timeoutMs = readTimeout(deadline, 30_000),
+            )
+            val advanced = (Snapshot.timestamp(status) ?: 0L) > (before ?: 0L)
             commit(api) {
                 if (!accepted) error.value = app.getString(R.string.err_wake_rejected)
                 else if (!advanced) error.value = app.getString(R.string.err_no_response)
                 busy.value = app.getString(R.string.busy_refresh)
             }
-            refreshed = accepted && advanced
+            if (!accepted || !advanced) return
+        } else {
+            out.put("status", api.status(vin, timeoutMs = readTimeout(deadline), retry = false))
         }
-        if (!out.has("status")) out.put("status", api.status(vin))
-        out.put("telemetry", optional { api.telemetry(vin) })
-        if (Snapshot.isElectric(vehicle)) out.put("electric", optional { api.electric(vin) })
+        out.put("telemetry", optional { api.telemetry(vin, timeoutMs = readTimeout(deadline), retry = false) })
+        if (Snapshot.isElectric(vehicle)) out.put("electric", optional { api.electric(vin, timeoutMs = readTimeout(deadline), retry = false) })
         out.put("fetchedAt", System.currentTimeMillis())
         store(api, vin, out) // the status face can show lock, energy and mileage now; position and climate follow
-        out.put("location", optional { api.location(vin) })
-        out.put("climate", optional { api.climateStatus(vin) })
+        out.put("location", optional { api.location(vin, timeoutMs = readTimeout(deadline, 3_000), retry = false) })
+        out.put("climate", optional { api.climateStatus(vin, timeoutMs = readTimeout(deadline, 3_000), retry = false) })
         store(api, vin, out)
-        return refreshed
     }
+
+    private fun readTimeout(deadline: Long, maximum: Int = 5_000): Int =
+        (deadline - System.nanoTime() / 1_000_000).takeIf { it > 0 }?.coerceAtMost(maximum.toLong())?.toInt()
+            ?: throw SocketTimeoutException("Toyota refresh timed out")
 
     private fun store(api: ToyotaApi, vin: String, out: JSONObject) = commit(api) {
         cache.edit().putString("raw:$vin", out.toString()).apply()

@@ -50,6 +50,7 @@
     <string name="busy_refresh">A atualizar…</string>
     <string name="busy_sending">A enviar…</string>
     <string name="busy_verifying">A verificar…</string>
+    <string name="busy_accepted">Comando aceite…</string>
     <string name="busy_update">A transferir a atualização…</string>
 
     <string name="result_locked">Veículo trancado</string>

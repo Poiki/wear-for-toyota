@@ -13,8 +13,8 @@ android {
         applicationId = "com.poiki.toyotawear"
         minSdk = 30
         targetSdk = 37
-        versionCode = 13
-        versionName = "0.3.7"
+        versionCode = 15
+        versionName = "0.3.9"
     }
     // Optional release key: android/keystore.properties with storeFile, storePassword, keyAlias, keyPassword (git-ignored).
     val keystore = rootProject.file("keystore.properties")

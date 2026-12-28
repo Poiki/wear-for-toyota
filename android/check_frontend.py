@@ -592,6 +592,52 @@ def check_status():
             print(f'OK status + fuel separation: {locale}, {density} dpi', flush=True)
 
 
+def check_progress(densities=(320, 378), locales=('en', 'es', 'de', 'fr', 'it', 'pt')):
+    for density in densities:
+        adb('shell', 'wm', 'density', density)
+        for locale in locales:
+            folder = 'values' if locale == 'en' else 'values-' + locale
+            labels = {n.get('name'): n.text for n in ET.parse(ROOT / 'android/watch/src/main/res' / folder / 'strings.xml').getroot().findall('string')}
+            busy = labels['busy_accepted']
+            launch('vehicle', locale, '--es', 'busy', "'" + busy + "'")
+            tree = dump()
+            assert busy in texts(tree) and '43%' in texts(tree), 'Progress must retain vehicle data'
+            assert button(tree, labels['unlock']).get('enabled') == 'false'
+            tap(button(tree, labels['climate']))
+            tree = dump()
+            assert busy in texts(tree) and '21°C' in texts(tree), 'Climate must remain visible while pending'
+            assert button(tree, labels['turn_on']).get('enabled') == 'false'
+            screenshot(f'progress-climate-{density}-{locale}')
+            tap(button(tree, labels['climate_options']))
+            for _ in range(5):
+                tree = dump()
+                if labels['climate_front'] in texts(tree):
+                    break
+                adb('shell', 'input', 'swipe', 227, 330, 227, 210, 350)
+            assert button(tree, labels['climate_front']).get('enabled') == 'false'
+            adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+            time.sleep(.8)  # Finish the options dialog's dismiss animation before leaving the climate route.
+            adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+            time.sleep(.8)
+            tree = dump()
+            assert busy in texts(tree) and '43%' in texts(tree), texts(tree)
+            adb('shell', 'input', 'swipe', 380, 150, 70, 150, 400)
+            time.sleep(.8)
+            assert '43%' not in texts(dump()), 'Pending work must preserve horizontal controls navigation'
+            adb('shell', 'input', 'swipe', 120, 150, 390, 150, 400)
+            time.sleep(.8)
+            tree = dump()
+            assert '43%' in texts(tree), (locale, density, texts(tree))
+            screenshot(f'progress-status-{density}-{locale}')
+            print(f'OK pending status + climate + extras + gestures: {locale}, {density} dpi', flush=True)
+
+    launch('garage', 'en', '--es', 'busy', "'Verifying…'", '--ez', 'secondCar', 'true')
+    assert button(dump(), 'Corolla Touring Sports - MY24').get('enabled') == 'true'
+    adb('shell', 'input', 'swipe', 380, 150, 70, 150, 400)
+    assert button(dump(), 'Second demo car').get('enabled') == 'false', 'An operation must not move to another vehicle'
+    print('OK current vehicle remains accessible; another vehicle is disabled while pending', flush=True)
+
+
 def check_labels():
     labels = [('en','Unlock','Cancel'), ('es','Abrir','Cancelar'), ('de','Entriegeln','Abbrechen'),
               ('fr','Déverrouiller','Annuler'), ('it','Apri','Annulla'), ('pt','Destrancar','Cancelar')]
@@ -671,6 +717,9 @@ if __name__ == '__main__':
             sys.exit(0)
         if '--status' in sys.argv:
             check_status()
+            sys.exit(0)
+        if '--progress' in sys.argv:
+            check_progress()
             sys.exit(0)
         if '--labels' in sys.argv:
             check_labels()

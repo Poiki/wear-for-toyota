@@ -7,14 +7,28 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.net.SocketTimeoutException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.CancellationException
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 class ToyotaApiTest {
     private val tokens = Tokens("test-access", "test-refresh", Long.MAX_VALUE, "test-user", "T")
+
+    /** Since 2026-12-16 the gateway answers 403 without x-osname or below 2.26.1; x-client-ref is keyed on the same version. */
+    @Test
+    fun headersIdentifyAnAcceptedClient() {
+        lateinit var sent: Map<String, String>
+        ToyotaApi({ tokens }, null) { _, _, headers, _, _, _ -> sent = headers; HttpResult(200, """{"payload":[]}""", null) }.vehicles()
+        assertEquals("Android", sent["x-osname"])
+        assertFalse(Releases.isNewer("2.26.1", sent.getValue("x-appversion")))
+        val mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(sent.getValue("x-appversion").toByteArray(), "HmacSHA256")) }
+        assertEquals(mac.doFinal("test-user".toByteArray()).joinToString("") { "%02x".format(it) }, sent["x-client-ref"])
+    }
 
     @Test
     fun unauthorizedReadRenewsOnceAndUsesTheNewToken() {
@@ -99,7 +113,7 @@ class ToyotaApiTest {
         val api = ToyotaApi({ tokens }, null) { _, _, _, _, redirects, timeout ->
             calls++
             assertFalse(redirects)
-            assertEquals(1234, timeout)
+            assertTrue(timeout in 1..1234)
             HttpResult(503, "", null)
         }
         assertThrows(ToyotaError::class.java) { api.climateStatus("TEST", timeoutMs = 1234, retry = false) }
@@ -141,6 +155,75 @@ class ToyotaApiTest {
             assertEquals("ok", api.status("TESTVIN").getString("state"))
             assertEquals(2, calls)
         }
+    }
+
+    @Test
+    fun retryBackoffAndTransportShareOneBudget() {
+        var clock = 0L
+        val timeouts = mutableListOf<Int>()
+        val api = ToyotaApi({ tokens }, null, clockMs = { clock }, pause = { clock += it }) { _, _, _, _, _, timeout ->
+            timeouts += timeout
+            clock += 900
+            HttpResult(503, "", null)
+        }
+        assertThrows(ToyotaError::class.java) { api.status("TEST", timeoutMs = 5_000) }
+        assertEquals(listOf(5_000, 2_100), timeouts)
+        assertEquals(3_800L, clock)
+    }
+
+    @Test
+    fun exhaustedTokenLookupCannotSendARequest() {
+        var clock = 0L
+        var calls = 0
+        val api = ToyotaApi({ clock += 2_000; tokens }, null, clockMs = { clock }) { _, _, _, _, _, _ ->
+            calls++
+            HttpResult(200, "{}", null)
+        }
+        assertThrows(SocketTimeoutException::class.java) { api.status("TEST", timeoutMs = 1_000) }
+        assertEquals(0, calls)
+    }
+
+    @Test
+    fun queuedReadTimesOutWithoutReachingTransport() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        var calls = 0
+        val api = ToyotaApi({ tokens }, null) { _, _, _, _, _, _ ->
+            calls++
+            entered.countDown()
+            assertTrue(release.await(3, TimeUnit.SECONDS))
+            HttpResult(200, """{"payload":{}}""", null)
+        }
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val first = executor.submit<JSONObject> { api.status("FIRST") }
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            assertThrows(SocketTimeoutException::class.java) { api.status("SECOND", timeoutMs = 100) }
+            assertEquals(1, calls)
+            release.countDown()
+            first.get(2, TimeUnit.SECONDS)
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun optionalReadsDoNotRetryTransientFailures() {
+        var calls = 0
+        val api = ToyotaApi({ tokens }, null) { _, _, _, _, _, timeout ->
+            calls++
+            assertTrue(timeout in 1..500)
+            HttpResult(503, "", null)
+        }
+        val reads: List<() -> JSONObject> = listOf(
+            { api.status("TEST", timeoutMs = 500, retry = false) },
+            { api.telemetry("TEST", timeoutMs = 500, retry = false) },
+            { api.electric("TEST", timeoutMs = 500, retry = false) },
+            { api.location("TEST", timeoutMs = 500, retry = false) },
+        )
+        reads.forEach { assertThrows(ToyotaError::class.java) { it() } }
+        assertEquals(4, calls)
     }
 
     @Test

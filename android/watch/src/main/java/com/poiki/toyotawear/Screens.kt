@@ -121,6 +121,7 @@ import kotlin.math.roundToInt
 fun GarageScreen(
     vehicles: List<JSONObject>,
     images: Map<String, Bitmap>,
+    selectedVin: String?,
     busy: String?,
     error: String?,
     onSelect: (String) -> Unit,
@@ -146,7 +147,8 @@ fun GarageScreen(
                     Text(stringResource(R.string.garage_title), fontSize = 14.sp, lineHeight = 18.sp, textAlign = TextAlign.Center)
                     if (vehicles.size > 1) Text("${number(page + 1)}/${number(vehicles.size)}", fontSize = 8.sp, lineHeight = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Card(onClick = { onSelect(vin) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                Card(onClick = { onSelect(vin) }, enabled = busy == null || vin == selectedVin,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     colors = androidx.wear.compose.material3.CardDefaults.cardColors(containerColor = Color.Transparent),
                     modifier = Modifier.size(174.dp, 118.dp).align(Alignment.TopCenter).offset(y = 48.dp)
                         .clip(RoundedCornerShape(24.dp)).cockpit().border(.5.dp, Color(0xFF393C43), RoundedCornerShape(24.dp))) {
@@ -207,7 +209,7 @@ fun VehicleScreen(
                     }
                 }
             }
-            if (busy != null) WaitFace(car, busy, working = true)
+            if (busy != null) CircularProgressIndicator(modifier = Modifier.fillMaxSize().padding(3.dp), strokeWidth = 2.dp)
             ErrorNotice(error, onDismiss = onErrorShown)
         }
     }
@@ -276,7 +278,7 @@ private fun StatusFace(
         if (reduceMotion) arc.snapTo(target) else arc.animateTo(target, tween(800, easing = FastOutSlowInEasing))
     }
     Box(Modifier.fillMaxSize().cockpit()) {
-        Box(Modifier.fillMaxWidth().padding(top = 18.dp), contentAlignment = Alignment.TopCenter) { BrandHeader(page = 0) }
+        Box(Modifier.fillMaxWidth().padding(top = 18.dp), contentAlignment = Alignment.TopCenter) { BrandHeader(page = 0, status = busy) }
         CarPicture(car, Modifier.size(133.dp, 58.dp).align(Alignment.TopCenter).offset(x = (-23).dp, y = 49.dp)
             .clickable(onClick = onTrips).semantics { contentDescription = tripsLabel }.enter())
         if (energy != null) {
@@ -314,7 +316,7 @@ private fun StatusFace(
             if (s.remoteActive) NeonAction(if (s.locked == true) R.drawable.ic_lock_open else R.drawable.ic_lock,
                 if (s.locked == true) R.string.unlock else R.string.lock, enabled = busy == null,
                 active = s.locked == false, onClick = if (s.locked == true) onUnlock else onLock)
-            if (s.remoteActive) NeonAction(R.drawable.ic_fan, R.string.climate, enabled = busy == null,
+            if (s.remoteActive) NeonAction(R.drawable.ic_fan, R.string.climate,
                 active = s.climate == "running" || s.climate == "starting", onClick = onClimate)
             val lat = s.lat
             val lon = s.lon
@@ -332,14 +334,14 @@ private fun ControlsFace(
     onClimate: () -> Unit, onMap: (Double, Double) -> Unit,
 ) {
     Box(Modifier.fillMaxSize().cockpit()) {
-        Box(Modifier.fillMaxWidth().padding(top = 18.dp), contentAlignment = Alignment.TopCenter) { BrandHeader(page = 1) }
+        Box(Modifier.fillMaxWidth().padding(top = 18.dp), contentAlignment = Alignment.TopCenter) { BrandHeader(page = 1, status = busy) }
         Box(Modifier.fillMaxWidth().padding(top = 60.dp), contentAlignment = Alignment.TopCenter) { LockChip(s, compact = true) }
         Row(Modifier.align(Alignment.TopCenter).offset(y = 84.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
             NeonAction(R.drawable.ic_lock, R.string.lock, enabled = busy == null && s.remoteActive, onClick = onLock)
             NeonAction(R.drawable.ic_lock_open, R.string.unlock, enabled = busy == null && s.remoteActive, onClick = onUnlock)
         }
         Row(Modifier.align(Alignment.TopCenter).offset(y = 140.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-            NeonAction(R.drawable.ic_fan, R.string.climate, enabled = busy == null && s.remoteActive,
+            NeonAction(R.drawable.ic_fan, R.string.climate, enabled = s.remoteActive,
                 active = s.climate == "running" || s.climate == "starting", onClick = onClimate)
             val lat = s.lat
             val lon = s.lon
@@ -503,8 +505,8 @@ fun ClimateScreen(
                 true
             }.focusRequester(focus).focusable()) {
             Column(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                BrandHeader()
-                TextButton(onClick = { options = true }, enabled = busy == null,
+                BrandHeader(status = busy)
+                TextButton(onClick = { options = true },
                     modifier = Modifier.width(152.dp).height(36.dp)) {
                     FitText(stringResource(R.string.climate_options), TextStyle(fontSize = 12.sp), NeonRed, Modifier.fillMaxWidth())
                 }
@@ -545,7 +547,7 @@ fun ClimateScreen(
                     Text(stringResource(if (running) R.string.turn_off else R.string.turn_on), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 6.dp))
                 }
             }
-            if (busy != null) WaitFace(car, busy, working = true)
+            if (busy != null) CircularProgressIndicator(modifier = Modifier.fillMaxSize().padding(3.dp), strokeWidth = 2.dp)
         }
     }
     Dialog(visible = options, onDismissRequest = { options = false }) {
